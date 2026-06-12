@@ -1,0 +1,131 @@
+rules_version = '2';
+service cloudfirestore {
+  match /databases/{database}/documents {
+
+    // 1. Catch-all safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- REUSABLE UTILITIES ---
+    
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Bootstrapped Admin using the user's runtime email or custom collection
+    function isEmailAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == "rakhmatjonovsuxrobdoston@gmail.com" ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- VALIDATION BLUEPRINTS ---
+
+    function isValidUser(data) {
+      return data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.email is string && data.email.size() <= 150
+        && data.avatar is string && data.avatar.size() <= 150
+        && data.height is number
+        && data.weight is number
+        && data.scheduledDays is list
+        && data.streakCurrent is number
+        && data.streakLongest is number
+        && data.totalGymDays is number
+        && data.totalWorkoutHours is number
+        && data.points is number;
+    }
+
+    function isValidWorkout(data) {
+      return data.userId is string && data.userId.size() <= 128
+        && data.userName is string && data.userName.size() <= 100
+        && data.userAvatar is string && data.userAvatar.size() <= 150
+        && data.muscleGroups is list && data.muscleGroups.size() > 0
+        && data.duration is number && data.duration >= 0
+        && data.personalRecord is number && data.personalRecord >= 0
+        && data.mood is string && data.mood.size() <= 50
+        && data.pointsEarned is number;
+    }
+
+    function isValidWeightLog(data) {
+      return data.weight is number && data.weight > 0 && data.weight < 1000;
+    }
+
+    function isValidChallenge(data) {
+      return data.title is string && data.title.size() > 0 && data.title.size() <= 100
+        && data.description is string && data.description.size() <= 1000
+        && data.targetType is string
+        && data.targetValue is number
+        && data.active is bool
+        && data.creatorId is string;
+    }
+
+    function isValidNotification(data) {
+      return data.title is string && data.title.size() <= 200
+        && data.message is string && data.message.size() <= 1000
+        && data.type is string
+        && data.read is bool;
+    }
+
+    // --- CUSTOM COLLECTIONS ---
+
+    // USERS COLLECTION
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId) && isValidUser(incoming());
+      allow update: if (isOwner(userId) || isEmailAdmin()) && isValidUser(incoming());
+      
+      // sub-collection weightLogs
+      match /weightLogs/{logId} {
+        allow read: if isSignedIn();
+        allow create, update: if (isOwner(userId) || isEmailAdmin()) && isValidWeightLog(incoming());
+        allow delete: if isOwner(userId) || isEmailAdmin();
+      }
+
+      // sub-collection notifications
+      match /notifications/{notificationId} {
+        allow read: if isOwner(userId);
+        allow create: if isSignedIn() && isValidNotification(incoming());
+        allow update: if isOwner(userId) && isValidNotification(incoming());
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // WORKOUTS COLLECTION
+    match /workouts/{workoutId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid && isValidWorkout(incoming());
+      allow update: if isSignedIn() && (existing().userId == request.auth.uid || isEmailAdmin()) && isValidWorkout(incoming());
+      allow delete: if isSignedIn() && (existing().userId == request.auth.uid || isEmailAdmin());
+    }
+
+    // CHALLENGES COLLECTION
+    match /challenges/{challengeId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isEmailAdmin() && isValidChallenge(incoming());
+    }
+
+    // ADMINS COLLECTION
+    match /admins/{adminId} {
+      allow read: if isSignedIn();
+      allow write: if isEmailAdmin();
+    }
+  }
+}
